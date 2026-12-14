@@ -1,0 +1,43 @@
+# LeRUA Configuration — reBot Arm B601-RS (Windows / Sim-Only Mode)
+
+robot:
+  name: "rebot_arm_b601_rs"
+  mode: "sim_only"
+  mjcf_scene: "assets/robots/b601rs/rs_grasp_scene.xml"
+  urdf_path: "assets/robots/b601rs/ReBot_Arm_RS.urdf"
+  tcp_site: "tcp"
+  arm_joints:
+    - joint1
+    - joint2
+    - joint3
+    - joint4
+    - joint5
+    - joint6
+  gripper_joint: "joint7"
+  gripper_range_m: [0.0, 0.05]
+  joint_limits_rad:
+    joint1: [-2.8, 2.8]
+    joint2: [-0.2, 3.14]
+    joint3: [-0.2, 3.14]
+    joint4: [-1.57, 1.57]
+    joint5: [-1.57, 1.57]
+    joint6: [-3.14, 3.14]
+  torque_limits_nm:
+    joint1: 36.0
+    joint2: 36.0
+    joint3: 36.0
+    joint4: 14.0
+    joint5: 14.0
+    joint6: 14.0
+
+shadow_sim:
+  control_hz: 125.0
+  min_clearance_m: 0.005
+  workspace_fence_m:
+    x: [0.05, 0.72]
+    y: [-0.50, 0.50]
+    z: [0.105, 0.85]  # Tabletop surface is at z = 0.10 m in rs_grasp_scene.xml
+
+cameras:
+  overhead: "overhead_rgb"
+  wrist: "wrist_rgb"

@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+dist/
+build/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Data, Logs & Checkpoints
+datasets/
+outputs/
+checkpoints/
+logs/
+*.bag
+*.mp4
+*.rrd
+
+# Local secrets & machine-specific configs
+.env
+configs/*.local.yaml

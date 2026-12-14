@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lerua"
+version = "0.1.0"
+description = "LeRobot-Use Agent Bridge with Shadow-Sim Safety Verification & Data Flywheel"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "numpy>=1.26.0",
+    "pydantic>=2.7.0",
+    "pyyaml>=6.0.1",
+]
+
+[project.optional-dependencies]
+sim = [
+    "mujoco>=3.2.0",
+    "scipy>=1.13.0",
+]
+mcp = [
+    "mcp>=1.2.0",
+]
+perception = [
+    "opencv-python>=4.10.0",
+    "pillow>=10.3.0",
+]
+real = [
+    "pyserial>=3.5",
+    # "lerobot",  # Installed on Linux hardware rig
+]
+dev = [
+    "pytest>=8.2.0",
+    "ruff>=0.6.0",
+    "mypy>=1.10.0",
+]
+
+[project.scripts]
+lerua-mcp = "lerua.agent.mcp_server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lerua"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
