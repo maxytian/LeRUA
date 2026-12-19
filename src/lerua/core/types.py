@@ -15,6 +15,14 @@ class ControlMode(str, Enum):
     REAL_WITH_SHADOW = "real_with_shadow"  # Physical B601RS guarded by Shadow-Sim
 
 
+class OrientationMode(str, Enum):
+    """End-effector orientation constraint mode during IK & trajectory planning."""
+
+    POSITION_ONLY = "position_only"  # 3-DoF xyz only (free wrist, backward-compatible)
+    TOP_DOWN = "top_down"  # Downward grasp using target.yaw with far-reach pitch fallback
+    FULL_6D = "full_6d"  # Strictly track full 6-DoF Pose3D (x, y, z, roll, pitch, yaw)
+
+
 class Pose3D(BaseModel):
     """End-effector 6-DoF pose in the robot base frame (meters & radians, XYZ-Euler)."""
 
@@ -24,6 +32,23 @@ class Pose3D(BaseModel):
     roll: float = Field(0.0, description="Roll angle in radians")
     pitch: float = Field(0.0, description="Pitch angle in radians")
     yaw: float = Field(0.0, description="Yaw angle in radians")
+
+
+class AttachedPayload(BaseModel):
+    """Rigidly grasped object carried by the end-effector."""
+
+    body_name: str = Field(..., description="Scene / MuJoCo body name of the grasped object")
+    local_pos: tuple[float, float, float] = Field(
+        ..., description="Object center offset in TCP local frame (meters)"
+    )
+    local_quat_wxyz: tuple[float, float, float, float] = Field(
+        default=(1.0, 0.0, 0.0, 0.0),
+        description="Object orientation quaternion (w, x, y, z) in TCP local frame",
+    )
+    half_extents_m: tuple[float, float, float] = Field(
+        default=(0.025, 0.025, 0.025),
+        description="Local bounding-box half-extents (hx, hy, hz) in meters",
+    )
 
 
 class RobotState(BaseModel):
@@ -36,6 +61,9 @@ class RobotState(BaseModel):
     gripper_width_ratio: float = Field(..., ge=0.0, le=1.0, description="0.0=closed, 1.0=fully open")
     mode: ControlMode = ControlMode.SIM_ONLY
     is_moving: bool = False
+    attached_payload: AttachedPayload | None = Field(
+        default=None, description="Currently grasped payload rigidly attached to the TCP"
+    )
 
 
 class JointTrajectory(BaseModel):
@@ -67,10 +95,13 @@ class SimCheckResult(BaseModel):
     failure_reason: Literal[
         "none",
         "ik_unreachable",
+        "ik_orientation_unreachable",
         "joint_limit",
+        "torque_limit",
         "workspace_fence",
         "self_collision",
         "env_collision",
+        "payload_collision",
         "velocity_limit",
     ] = "none"
     min_clearance_m: float | None = Field(
@@ -78,6 +109,10 @@ class SimCheckResult(BaseModel):
     )
     collisions: list[CollisionDetail] = Field(default_factory=list)
     violated_joints: list[str] = Field(default_factory=list)
+    peak_torques_nm: dict[str, float] = Field(
+        default_factory=dict,
+        description="Peak absolute inverse-dynamics joint torques along trajectory (N*m)",
+    )
     suggestion: str = Field(
         default="",
         description="Actionable hint for the RUA Coding Agent to repair its waypoints or script",
@@ -102,6 +137,10 @@ class PerceptionObject(BaseModel):
     confidence: float = Field(..., ge=0.0, le=1.0)
     center_base: tuple[float, float, float] = Field(..., description="(x, y, z) in robot base frame (m)")
     bbox_size_m: tuple[float, float, float] = Field(..., description="(dx, dy, dz) size in meters")
+    yaw_rad: float = Field(
+        default=0.0,
+        description="Object planar yaw angle around robot base +Z axis (radians)",
+    )
     pixel_bbox: tuple[int, int, int, int] | None = Field(
         default=None, description="(x1, y1, x2, y2) in RGB image"
     )

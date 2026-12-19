@@ -32,11 +32,24 @@ robot:
 
 shadow_sim:
   control_hz: 125.0
-  min_clearance_m: 0.005
+  min_clearance_m: 0.005              # 5mm minimum clearance threshold (via mj_geomDistance)
+  enforce_clearance_hard: false       # true=block below min_clearance_m; false=report & warn
+  penetration_tol_m: 0.0005           # 0.5mm geometric penetration block threshold
+  liftoff_grace_penetration_m: 0.003  # 3.0mm initial resting contact separation grace
+  check_payload_fence: true           # enforce workspace fence on carried payload OBB
+  check_torque_limits: true           # verify inverse-dynamics joint torques against torque_limits_nm
   workspace_fence_m:
     x: [0.05, 0.72]
     y: [-0.50, 0.50]
     z: [0.105, 0.85]  # Tabletop surface is at z = 0.10 m in rs_grasp_scene.xml
+
+ik:
+  pos_tol_m: 0.005
+  rot_tol_rad: 0.06              # ~3.4 deg orientation convergence tolerance
+  orientation_weight: 0.45       # DLS orientation row weight relative to position
+  max_iters: 240
+  default_orientation_mode: "position_only"
+  top_down_min_pitch_rad: 0.87   # ~50 deg minimum downward pitch for far-zone hover fallback
 
 cameras:
   overhead: "overhead_rgb"

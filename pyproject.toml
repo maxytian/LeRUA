@@ -21,7 +21,7 @@ sim = [
     "scipy>=1.13.0",
 ]
 mcp = [
-    "mcp>=1.2.0",
+    "mcp>=1.2.0",  # Compatible with both mcp 2.x (MCPServer) and 1.x (FastMCP)
 ]
 perception = [
     "opencv-python>=4.10.0",

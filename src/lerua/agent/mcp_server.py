@@ -8,10 +8,18 @@ Supports both:
 from __future__ import annotations
 
 import argparse
+import inspect
 from pathlib import Path
 from typing import Any, Literal
 
-from mcp.server.mcpserver import MCPServer
+try:
+    from mcp.server.mcpserver import MCPServer as _MCPServerCls
+
+    _MCP_API_VERSION = 2
+except ImportError:  # pragma: no cover - fallback for mcp 1.x environments
+    from mcp.server.fastmcp import FastMCP as _MCPServerCls  # type: ignore[assignment]
+
+    _MCP_API_VERSION = 1
 
 from lerua.agent.mcp_tools import (
     DryRunTrajectoryInput,
@@ -23,20 +31,22 @@ from lerua.agent.mcp_tools import (
     SetGripperInput,
 )
 from lerua.core.orchestrator import LeRUAOrchestrator
-from lerua.core.types import Pose3D
+from lerua.core.types import OrientationMode, Pose3D
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[3] / "configs" / "b601rs_sim.yaml"
 
 
-def build_mcp_server(orchestrator: LeRUAOrchestrator) -> MCPServer:
-    """Create and register all 8 LeRUA tools on an MCPServer instance (mcp 2.x)."""
-    mcp = MCPServer(
+def build_mcp_server(orchestrator: LeRUAOrchestrator) -> Any:
+    """Create and register all 8 LeRUA tools on an MCP Server (supports mcp 2.x and 1.x)."""
+    mcp = _MCPServerCls(
         name="lerua",
         instructions=(
             "LeRUA Robot-Use Agent Control Harness for Seeed reBot Arm B601-RS. "
-            "Always call observe_scene first to inspect object 3D coordinates in the robot base frame. "
+            "Always call observe_scene first to inspect object 3D coordinates and planar yaw_rad in the robot base frame. "
+            "For tabletop grasping and rotated placement, pass orientation_mode='top_down' and set yaw to align jaws "
+            "(or use orientation_mode='full_6d' with explicit roll/pitch/yaw). "
             "All motion commands are guarded by MuJoCo Shadow-Sim; if a command is blocked, read "
-            "`sim_check.suggestion` and adjust waypoints (e.g. increase approach_offset_z) before retrying."
+            "`sim_check.suggestion` and adjust waypoints or orientation_mode before retrying."
         ),
     )
 
@@ -55,11 +65,16 @@ def build_mcp_server(orchestrator: LeRUAOrchestrator) -> MCPServer:
     def dry_run_trajectory(
         waypoints: list[dict[str, float]],
         speed_scale: float = 0.5,
+        orientation_mode: Literal["position_only", "top_down", "full_6d"] = "position_only",
     ) -> dict[str, Any]:
         """Simulate a Cartesian waypoint path in Shadow-Sim without moving hardware."""
         poses = [Pose3D(**wp) for wp in waypoints]
         verdict = orchestrator.dry_run_trajectory(
-            DryRunTrajectoryInput(waypoints=poses, speed_scale=speed_scale)
+            DryRunTrajectoryInput(
+                waypoints=poses,
+                speed_scale=speed_scale,
+                orientation_mode=OrientationMode(orientation_mode),
+            )
         )
         return verdict.model_dump()
 
@@ -74,6 +89,7 @@ def build_mcp_server(orchestrator: LeRUAOrchestrator) -> MCPServer:
         approach_offset_z: float = 0.0,
         speed_scale: float = 0.5,
         force_dry_run: bool = False,
+        orientation_mode: Literal["position_only", "top_down", "full_6d"] = "position_only",
     ) -> dict[str, Any]:
         """Plan, verify via Shadow-Sim guardrail, and execute a safe motion to target Pose3D."""
         result = orchestrator.move_to_pose(
@@ -82,6 +98,7 @@ def build_mcp_server(orchestrator: LeRUAOrchestrator) -> MCPServer:
                 approach_offset_z=approach_offset_z,
                 speed_scale=speed_scale,
                 force_dry_run=force_dry_run,
+                orientation_mode=OrientationMode(orientation_mode),
             )
         )
         return result.model_dump()
@@ -126,7 +143,26 @@ def build_mcp_server(orchestrator: LeRUAOrchestrator) -> MCPServer:
     return mcp
 
 
+def _run_mcp_server(mcp: Any, transport: str, host: str, port: int) -> None:
+    """Run MCP server compatibly across mcp 2.x (MCPServer) and 1.x (FastMCP)."""
+    if transport != "streamable-http":
+        mcp.run(transport="stdio")
+        return
+
+    run_params = inspect.signature(mcp.run).parameters
+    if "host" in run_params and "port" in run_params:
+        mcp.run(transport="streamable-http", host=host, port=port)
+    else:
+        settings = getattr(mcp, "settings", None)
+        if settings is not None:
+            settings.host = host
+            settings.port = port
+        mcp.run(transport="streamable-http")
+
+
 def main() -> None:
+    from lerua.runtime import build_sim_orchestrator
+
     parser = argparse.ArgumentParser(description="Run LeRUA MCP Server")
     parser.add_argument("--config", type=str, default=str(DEFAULT_CONFIG), help="Path to YAML config")
     parser.add_argument(
@@ -145,12 +181,9 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    orchestrator = LeRUAOrchestrator.from_sim_config(args.config, enable_viewer=args.viewer)
+    orchestrator = build_sim_orchestrator(args.config, enable_viewer=args.viewer)
     mcp = build_mcp_server(orchestrator)
-    if args.transport == "streamable-http":
-        mcp.run(transport="streamable-http", host=args.host, port=args.port)
-    else:
-        mcp.run(transport="stdio")
+    _run_mcp_server(mcp, transport=args.transport, host=args.host, port=args.port)
 
 
 if __name__ == "__main__":

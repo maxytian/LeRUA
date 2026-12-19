@@ -7,7 +7,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from lerua.agent.mcp_tools import (
+from lerua.core.interfaces import (
+    DatasetRecorder,
+    PerceptionPipeline,
+    PolicyRunner,
+    RobotBackend,
+    ShadowSimulator,
+)
+from lerua.core.tool_schemas import (
     DryRunTrajectoryInput,
     EmergencyStopInput,
     LeRUAToolset,
@@ -17,13 +24,6 @@ from lerua.agent.mcp_tools import (
     RunLearnedSkillInput,
     SetGripperInput,
 )
-from lerua.core.interfaces import (
-    DatasetRecorder,
-    PerceptionPipeline,
-    PolicyRunner,
-    RobotBackend,
-    ShadowSimulator,
-)
 from lerua.core.types import (
     ExecutionResult,
     Pose3D,
@@ -32,10 +32,6 @@ from lerua.core.types import (
     SimCheckResult,
     SkillExecutionResult,
 )
-from lerua.hardware.mock_backend import MockSimRobotBackend
-from lerua.perception.sim_perception import SimPerceptionPipeline
-from lerua.policy.mock_skill import MockSkillRunner
-from lerua.sim.mujoco_shadow import MuJoCoShadowSim
 
 
 class LeRUAOrchestrator(LeRUAToolset):
@@ -53,7 +49,7 @@ class LeRUAOrchestrator(LeRUAToolset):
         self.shadow_sim = shadow_sim
         self.backend = backend
         self.perception = perception
-        self.policy_runner = policy_runner or MockSkillRunner()
+        self.policy_runner: PolicyRunner | None = policy_runner
         self.recorder = recorder
 
         self._active_episode_id: str | None = None
@@ -96,6 +92,11 @@ class LeRUAOrchestrator(LeRUAToolset):
                 if target_pose is not None
                 else None
             ),
+            "target_rpy": (
+                [round(target_pose.roll, 3), round(target_pose.pitch, 3), round(target_pose.yaw, 3)]
+                if target_pose is not None
+                else None
+            ),
         }
 
         if self._trace_path is not None:
@@ -118,27 +119,14 @@ class LeRUAOrchestrator(LeRUAToolset):
         enable_viewer: bool = False,
         log_dir: str | Path | None = None,
     ) -> LeRUAOrchestrator:
-        """Convenience factory for Windows / Sim-Only full-stack runtime."""
-        cfg_path = Path(config_path).resolve()
-        repo_root = cfg_path.parent.parent
-        out_dir = Path(artifact_dir) if artifact_dir else (repo_root / "outputs" / "observations")
-        trace_dir = Path(log_dir) if log_dir else (repo_root / "outputs" / "logs")
+        """Convenience factory delegating lazily to `lerua.runtime.build_sim_orchestrator`."""
+        from lerua.runtime import build_sim_orchestrator
 
-        shadow = MuJoCoShadowSim(cfg_path)
-        backend = MockSimRobotBackend(shadow, enable_viewer=enable_viewer)
-        cam_name = shadow.cfg.get("cameras", {}).get("overhead", "overhead_rgb")
-        perception = SimPerceptionPipeline(
-            model=shadow.model,
-            data=backend.mj_data,
-            camera_name=cam_name,
-            artifact_dir=out_dir,
-        )
-        return cls(
-            shadow_sim=shadow,
-            backend=backend,
-            perception=perception,
-            policy_runner=MockSkillRunner(),
-            log_dir=trace_dir,
+        return build_sim_orchestrator(
+            config_path=config_path,
+            artifact_dir=artifact_dir,
+            enable_viewer=enable_viewer,
+            log_dir=log_dir,
         )
 
     def get_robot_state(self) -> RobotState:
@@ -153,6 +141,8 @@ class LeRUAOrchestrator(LeRUAToolset):
             query=params.query,
             save_artifacts=params.save_image,
         )
+        # Synchronize perceived scene object poses into Shadow-Sim digital twin (Sim2Real ready)
+        self.shadow_sim.sync_scene_objects(obs.objects)
         self._emit_trace(
             tool="observe_scene",
             args={"query": params.query, "save_image": params.save_image},
@@ -168,12 +158,22 @@ class LeRUAOrchestrator(LeRUAToolset):
             current_joints=state.joint_positions,
             waypoints=params.waypoints,
             speed_scale=params.speed_scale,
+            orientation_mode=params.orientation_mode,
+        )
+        clr_info = (
+            f", clr={verdict.min_clearance_m*1000:.1f}mm"
+            if verdict.min_clearance_m is not None
+            else ""
         )
         self._emit_trace(
             tool="dry_run_trajectory",
-            args={"waypoints": len(params.waypoints), "speed_scale": params.speed_scale},
+            args={
+                "waypoints": len(params.waypoints),
+                "speed_scale": params.speed_scale,
+                "mode": params.orientation_mode.value,
+            },
             status="pass" if verdict.passed else "blocked",
-            summary=f"{verdict.failure_reason} ({verdict.sim_duration_ms:.1f}ms)",
+            summary=f"{verdict.failure_reason} ({verdict.sim_duration_ms:.1f}ms{clr_info})",
             target_pose=params.waypoints[-1] if params.waypoints else None,
             passed=verdict.passed,
         )
@@ -200,13 +200,17 @@ class LeRUAOrchestrator(LeRUAToolset):
             current_joints=state.joint_positions,
             waypoints=waypoints,
             speed_scale=params.speed_scale,
+            orientation_mode=params.orientation_mode,
         )
         move_args = {
             "x": round(params.target.x, 3),
             "y": round(params.target.y, 3),
             "z": round(params.target.z, 3),
             "hover_z": round(params.approach_offset_z, 3),
+            "mode": params.orientation_mode.value,
         }
+        if params.orientation_mode.value != "position_only":
+            move_args["yaw"] = round(params.target.yaw, 2)
 
         # Mandatory Shadow-Sim gate: NEVER execute unverified trajectories
         if not verdict.passed or traj is None:
@@ -244,11 +248,16 @@ class LeRUAOrchestrator(LeRUAToolset):
             )
 
         # Show green approved target sphere right BEFORE executing trajectory!
+        clr_info = (
+            f", clr={verdict.min_clearance_m*1000:.1f}mm"
+            if verdict.min_clearance_m is not None
+            else ""
+        )
         self._emit_trace(
             tool="move_to_pose",
             args=move_args,
             status="pass",
-            summary=f"PASS ({verdict.sim_duration_ms:.1f}ms, {len(traj.positions)} steps)",
+            summary=f"PASS ({verdict.sim_duration_ms:.1f}ms, {len(traj.positions)} steps{clr_info})",
             target_pose=params.target,
             passed=True,
         )
@@ -283,14 +292,29 @@ class LeRUAOrchestrator(LeRUAToolset):
             )
 
     def set_gripper(self, params: SetGripperInput) -> RobotState:
+        prev_payload = self.backend.get_state().attached_payload
         final_state = self.backend.set_gripper(
             width_ratio=params.width_ratio,
             max_effort=params.max_effort,
         )
         self.shadow_sim.sync_state(final_state)
+
+        # After releasing an object, sync its settled resting pose into Shadow-Sim digital twin
+        if prev_payload is not None and final_state.attached_payload is None:
+            obs = self.perception.observe(
+                robot_state=final_state,
+                query=None,
+                save_artifacts=False,
+            )
+            self.shadow_sim.sync_scene_objects(obs.objects)
+
         if self._active_episode_id is not None:
             self._recorded_steps += 1
-        attached = getattr(self.backend, "attached_object", None)
+        attached = (
+            final_state.attached_payload.body_name
+            if final_state.attached_payload is not None
+            else getattr(self.backend, "attached_object", None)
+        )
         extra = f" | ATTACHED={attached}" if attached else ""
         self._emit_trace(
             tool="set_gripper",
@@ -316,6 +340,23 @@ class LeRUAOrchestrator(LeRUAToolset):
         }
 
     def run_learned_skill(self, params: RunLearnedSkillInput) -> SkillExecutionResult:
+        if self.policy_runner is None:
+            result = SkillExecutionResult(
+                skill_name=params.skill_name,
+                success=False,
+                steps_executed=0,
+                duration_sec=0.0,
+                termination_reason="error",
+                message="No PolicyRunner is configured on this LeRUAOrchestrator instance.",
+            )
+            self._emit_trace(
+                tool="run_learned_skill",
+                args={"skill_name": params.skill_name, "instruction": params.instruction},
+                status="error",
+                summary=result.message,
+                passed=False,
+            )
+            return result
         result = self.policy_runner.run_skill(
             skill_name=params.skill_name,
             instruction=params.instruction,

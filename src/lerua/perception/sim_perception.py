@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import math
 import struct
 import time
 import zlib
 from pathlib import Path
+from typing import Any
 
 import mujoco
 import numpy as np
 
 from lerua.core.types import PerceptionObject, RobotState, SceneObservation
+from lerua.sim.scene_inspector import discover_freejoint_objects, discover_placement_zones
 
 
 def _save_rgb_png(rgb: np.ndarray, out_path: Path) -> None:
@@ -37,19 +40,11 @@ def _save_rgb_png(rgb: np.ndarray, out_path: Path) -> None:
 
 
 class SimPerceptionPipeline:
-    """PerceptionPipeline backed by live MuJoCo scene state and offscreen camera rendering."""
+    """PerceptionPipeline backed by live MuJoCo scene state and offscreen camera rendering.
 
-    # Default manipulable bodies & target zones in official rs_grasp_scene.xml
-    SCENE_OBJECTS: list[tuple[str, str, tuple[float, float, float]]] = [
-        ("red_cube", "red cube", (0.045, 0.045, 0.045)),
-        ("blue_block", "blue block", (0.052, 0.032, 0.038)),
-        ("yellow_cylinder", "yellow cylinder", (0.040, 0.040, 0.052)),
-    ]
-    SCENE_ZONES: list[tuple[str, tuple[float, float, float], tuple[float, float, float]]] = [
-        ("red zone", (0.49, -0.16, 0.102), (0.08, 0.08, 0.002)),
-        ("blue zone", (0.49, 0.00, 0.102), (0.08, 0.08, 0.002)),
-        ("yellow zone", (0.49, 0.16, 0.102), (0.08, 0.08, 0.002)),
-    ]
+    Dynamically discovers all movable `<freejoint>` objects and visual `*_zone` regions
+    from the loaded MJCF model, with optional YAML `scene_cfg` overrides.
+    """
 
     def __init__(
         self,
@@ -58,6 +53,7 @@ class SimPerceptionPipeline:
         camera_name: str = "overhead_rgb",
         artifact_dir: str | Path = "outputs/observations",
         image_size: tuple[int, int] = (480, 640),
+        scene_cfg: dict[str, Any] | None = None,
     ) -> None:
         self.model = model
         self.data = data
@@ -65,6 +61,9 @@ class SimPerceptionPipeline:
         self.artifact_dir = Path(artifact_dir)
         self.height, self.width = image_size
         self._renderer: mujoco.Renderer | None = None
+
+        self._scene_objects = discover_freejoint_objects(model, scene_cfg=scene_cfg)
+        self._scene_zones = discover_placement_zones(model, data=data, scene_cfg=scene_cfg)
 
     def _try_render_rgb(self) -> str | None:
         """Render camera image to PNG; returns None gracefully if headless GL is unavailable."""
@@ -95,31 +94,33 @@ class SimPerceptionPipeline:
             return any(tok in low or low in tok for tok in tokens)
 
         objects: list[PerceptionObject] = []
-        for body_name, label, size_m in self.SCENE_OBJECTS:
-            bid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, body_name)
-            if bid >= 0 and _matches(label):
-                pos = self.data.xpos[bid]
+        for spec in self._scene_objects:
+            if _matches(spec.label):
+                pos = self.data.xpos[spec.body_id]
+                rmat = self.data.xmat[spec.body_id].reshape(3, 3)
+                yaw_rad = round(math.atan2(float(rmat[1, 0]), float(rmat[0, 0])), 4)
                 objects.append(
                     PerceptionObject(
-                        label=label,
+                        label=spec.label,
                         confidence=1.0,
                         center_base=(
                             round(float(pos[0]), 4),
                             round(float(pos[1]), 4),
                             round(float(pos[2]), 4),
                         ),
-                        bbox_size_m=size_m,
+                        bbox_size_m=spec.bbox_size_m,
+                        yaw_rad=yaw_rad,
                     )
                 )
 
-        for label, center, size_m in self.SCENE_ZONES:
-            if _matches(label):
+        for zone in self._scene_zones:
+            if _matches(zone.label):
                 objects.append(
                     PerceptionObject(
-                        label=label,
+                        label=zone.label,
                         confidence=1.0,
-                        center_base=center,
-                        bbox_size_m=size_m,
+                        center_base=zone.center_base,
+                        bbox_size_m=zone.bbox_size_m,
                     )
                 )
 

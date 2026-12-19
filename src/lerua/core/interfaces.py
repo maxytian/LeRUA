@@ -5,7 +5,10 @@ from __future__ import annotations
 from typing import Protocol, runtime_checkable
 
 from lerua.core.types import (
+    AttachedPayload,
     JointTrajectory,
+    OrientationMode,
+    PerceptionObject,
     Pose3D,
     RobotState,
     SceneObservation,
@@ -38,13 +41,31 @@ class ShadowSimulator(Protocol):
     """Authoritative digital twin (MuJoCo / Isaac Lab) for pre-execution safety checks."""
 
     def sync_state(self, state: RobotState) -> None:
-        """Synchronize simulator joints to the latest physical/mock robot state."""
+        """Synchronize simulator joints and attached payload to the latest robot state."""
+        ...
+
+    def attach_payload(
+        self,
+        body_name: str,
+        local_pos: tuple[float, float, float] | None = None,
+        local_quat_wxyz: tuple[float, float, float, float] | None = None,
+    ) -> AttachedPayload | None:
+        """Attach a grasped scene body to the TCP (auto-deriving SE(3) if omitted)."""
+        ...
+
+    def detach_payload(self) -> None:
+        """Detach the currently carried payload and restore strict collision checking."""
+        ...
+
+    def sync_scene_objects(self, objects: list[PerceptionObject]) -> None:
+        """Synchronize perceived scene object poses into the digital twin."""
         ...
 
     def solve_ik(
         self,
         target_pose: Pose3D,
         seed_joints: list[float] | None = None,
+        orientation_mode: OrientationMode = OrientationMode.POSITION_ONLY,
     ) -> list[float] | None:
         """Solve inverse kinematics; returns None if unreachable."""
         ...
@@ -54,6 +75,7 @@ class ShadowSimulator(Protocol):
         current_joints: list[float],
         waypoints: list[Pose3D],
         speed_scale: float = 0.5,
+        orientation_mode: OrientationMode = OrientationMode.POSITION_ONLY,
     ) -> tuple[JointTrajectory | None, SimCheckResult]:
         """Generate smooth trajectory through Cartesian waypoints and run full safety check."""
         ...

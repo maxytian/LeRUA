@@ -8,9 +8,11 @@ from lerua.core.interfaces import (
     ShadowSimulator,
 )
 from lerua.core.types import (
+    AttachedPayload,
     CollisionDetail,
     ExecutionResult,
     JointTrajectory,
+    OrientationMode,
     PerceptionObject,
     Pose3D,
     RobotState,
@@ -20,10 +22,12 @@ from lerua.core.types import (
 )
 
 __all__ = [
+    "AttachedPayload",
     "CollisionDetail",
     "DatasetRecorder",
     "ExecutionResult",
     "JointTrajectory",
+    "OrientationMode",
     "PerceptionObject",
     "PerceptionPipeline",
     "PolicyRunner",
